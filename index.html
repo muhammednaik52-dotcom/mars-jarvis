@@ -68,6 +68,7 @@ section{display:none}section.show{display:block}
 <section id="settings">
   <h1>Settings</h1>
   <div class="card row"><button id="signin">Sign in with Google</button><button id="signout">Sign out</button></div>
+  <form class="card row" id="ai"><input type="password" placeholder="Gemini API key" autocomplete="off" required><button>Save AI key</button></form>
 </section>
 </main>
 
@@ -184,6 +185,52 @@ document.querySelectorAll('[data-add]').forEach(f=>f.onsubmit=e=>{
   f.reset();
 });
 
+/* Weather */
+async function weather(){
+  try{
+    const {coords:c}=await new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(ok,no,{timeout:15000}));
+    const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${c.latitude.toFixed(2)}&longitude=${c.longitude.toFixed(2)}&current=temperature_2m&daily=temperature_2m_max,precipitation_probability_max&timezone=auto&forecast_days=1`);
+    if(!r.ok) throw new Error();
+    const w=await r.json();
+    return `It is ${Math.round(w.current.temperature_2m)} degrees now, with a high of ${Math.round(w.daily.temperature_2m_max[0])} and a ${w.daily.precipitation_probability_max[0]} percent chance of rain, sir.`;
+  }catch{return 'I could not get the weather. Please allow location and check your connection, sir.'}
+}
+
+/* Maths */
+function maths(t){
+  const e=t.toLowerCase().replace(/^(what('s|s| is)|calculate|work out|how much is)\s+/,'')
+    .replace(/(\d),(?=\d{3})/g,'$1')
+    .replace(/percent of|% of/g,'/100*').replace(/plus/g,'+').replace(/minus/g,'-')
+    .replace(/multiplied by|times|×|\bx\b/g,'*').replace(/divided by|\bover\b|÷/g,'/')
+    .replace(/=\s*$/,'').trim();
+  if(!/^[\d\s.()+\-*\/]+$/.test(e)||!/\d\s*\)*\s*[+\-*\/]/.test(e)) return null;
+  try{const n=Function('return '+e)();return Number.isFinite(n)?+n.toFixed(6):null}catch{return null}
+}
+
+/* AI brain */
+async function ask(question){
+  const key=data.settings.geminiKey;
+  if(!key) return 'Add your Gemini API key in Settings first, sir.';
+  status('Thinking...');
+  const past=data.conversations.slice(0,6).reverse().flatMap(c=>[{role:'user',parts:[{text:c.you}]},{role:'model',parts:[{text:c.jarvis}]}]);
+  try{
+    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{method:'POST',
+      headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body:JSON.stringify({systemInstruction:{parts:[{text:'You are Jarvis, a calm, witty British aide. Call the user sir. Answer briefly in plain spoken text, no markdown. Be honest when unsure. You cannot control devices or see live information.'}]},contents:[...past,{role:'user',parts:[{text:question}]}]})});
+    if(r.status===429) return 'The free AI limit is reached. Try again later, sir.';
+    if(!r.ok) return `The AI service returned error ${r.status}, sir.`;
+    const j=await r.json();
+    return j.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('').trim()||'I have no answer for that, sir.';
+  }catch{return 'I could not reach the AI service, sir.'}
+}
+$('#ai').onsubmit=async e=>{
+  e.preventDefault();
+  if(!ready()) return status('Sign in first so the key can be saved.');
+  data.settings.geminiKey=e.target.querySelector('input').value.trim();
+  e.target.reset();
+  if(await saveMemory()) status('AI key saved to your Drive.');
+};
+
 /* Commands */
 async function run(cmd){
   cmd=cmd.trim().replace(/^(hey )?jarvis[,.!]?\s*/i,'').replace(/[.?!]$/,'');
@@ -191,8 +238,10 @@ async function run(cmd){
   let m, reply="I don't know that command yet, sir.";
   const find=(type,t)=>data[type].find(x=>x.text.toLowerCase().includes(t.toLowerCase()));
   if((m=cmd.match(/^(?:open|go to) (home|memory|tasks|voice|settings)/i))){go(m[1].toLowerCase());reply='Opening it, sir.';}
+  else if(/^(what('s|s| is) (the )?|how('s|s| is) the )?(weather|temperature)|^will it rain/i.test(cmd)) reply=await weather();
+  else if(maths(cmd)!==null) reply=`The answer is ${maths(cmd)}, sir.`;
   else if(!ready()) reply='Please sign in first, sir.';
-  else if((m=cmd.match(/^(?:save |add )?(?:a )?note (.+)/i))) reply=await addItem('notes',m[1])?'I have saved your note, sir.':'I could not save it to Drive, sir.';
+  else if((m=cmd.match(/^(?:save |add |take |make |create )?(?:a )?note (.+)/i))) reply=await addItem('notes',m[1])?'I have saved your note, sir.':'I could not save it to Drive, sir.';
   else if((m=cmd.match(/^show (?:my )?notes?(?: (.+))?/i))){
     $('#search').value=m[1]||'';render();go('memory');reply='Here are your notes, sir.';
   }
@@ -203,6 +252,7 @@ async function run(cmd){
     else if(!del&&type==='notes') reply='Notes cannot be completed, sir.';
     else reply=await(del?deleteMemory(type,x.id):editMemory(type,x.id,{done:true}))?'Done, sir.':'I could not save that change, sir.';
   }
+  else reply=await ask(cmd);
   data.conversations.unshift({you:cmd,jarvis:reply,at:new Date().toISOString()});
   data.conversations.length=Math.min(data.conversations.length,100);
   saveMemory(); say(reply);
